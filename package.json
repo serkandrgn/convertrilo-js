@@ -1,7 +1,7 @@
 {
   "name": "@convertrilo/sdk",
-  "version": "0.2.8",
-  "description": "TypeScript client for the Convertrilo video encoding API",
+  "version": "1.0.0",
+  "description": "Zero-dependency TypeScript SDK, CLI, and MCP server for the Convertrilo video encoding API",
   "mcpName": "io.github.serkandrgn/convertrilo",
   "private": false,
   "license": "MIT",
@@ -19,6 +19,8 @@
     "video",
     "encoding",
     "transcoding",
+    "hls",
+    "cmaf",
     "compression",
     "ffmpeg",
     "mcp",
@@ -33,7 +35,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=18.0.0"
   },
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
@@ -56,11 +58,7 @@
     }
   },
   "files": [
-    "dist/src",
-    "examples",
-    "docs",
-    "server.json",
-    "openapi.yaml",
+    "dist",
     "README.md",
     "LICENSE"
   ],
@@ -69,15 +67,13 @@
     "access": "public"
   },
   "scripts": {
-    "clean": "rimraf dist",
+    "clean": "rimraf dist .test-dist",
     "generate": "openapi-typescript openapi.yaml -o src/types.ts --default-non-nullable false",
     "build": "tsc -p tsconfig.json",
+    "test": "rimraf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/src/*.test.js",
     "prepack": "npm run clean && npm run generate && npm run build"
   },
-  "dependencies": {
-    "@inquirer/prompts": "^8.5.2",
-    "commander": "^15.0.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.11.30",
     "dotenv": "^16.4.5",

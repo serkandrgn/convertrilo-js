@@ -1,371 +1,206 @@
-# Convertrilo TypeScript SDK
+# @convertrilo/sdk
 
-Type-safe client for the Convertrilo API.
+Zero-dependency TypeScript SDK, CLI, and MCP server for the Convertrilo video encoding API.
+Works on Node.js 18+, Bun, Deno, and Edge runtimes.
 
-## VMAF And Encoding Passes
+## 5-Line Quickstart (`/v1/jobs`)
 
-When `optimize: "vmaf"` is requested, Convertrilo performs VMAF sampling and one optimized final encode. A supplied `passes: 2` value remains accepted for backward compatibility, but the API uses and bills one effective pass.
+```ts
+import { Convertrilo } from "@convertrilo/sdk";
 
-Pricing responses expose `requestedPasses` and `effectivePasses`. New integrations should use `passes: 1` with VMAF.
+const client = new Convertrilo(); // reads CONVERTRILO_API_KEY, defaults to https://api.convertrilo.com
+const created = await client.createV1Job({
+  source: { type: "url", url: "https://example.com/input.mp4" },
+  outputs: [{ type: "encode", codec: "h264", resolution: "1080p", quality: "optimal" }],
+});
+const job = await client.waitForJob(created.id);
+console.log(job.downloadUrl);
+```
 
 ## Install
 
 ```bash
 pnpm add @convertrilo/sdk
+# or
+npm install @convertrilo/sdk
 ```
 
-The package currently targets modern Node.js runtimes with global `fetch`. If your runtime does
-not provide `fetch`, pass `fetchImpl` to the client.
+Zero runtime dependencies. Supports `Node >= 18.0.0`, ESM with `moduleResolution: "NodeNext"`, Bun, Deno, and Edge runtimes.
 
-## CLI And MCP Automation
+## Adaptive HLS / CMAF Streaming Ladder
 
-The package includes two executable automation tools:
+```ts
+const created = await client.createV1Job({
+  source: { type: "url", url: "https://example.com/master.mov" },
+  outputs: [
+    {
+      type: "hls",
+      codec: "h264",
+      packaging: "cmaf",
+      quality: "optimal",
+      renditions: [{ height: 1080 }, { height: 720 }, { height: 480 }],
+      segmentDuration: 6,
+    },
+  ],
+});
+
+const job = await client.waitForJob(created.id, {
+  onProgress: (j) => console.log(`${j.status} ${j.progress ?? 0}%`),
+});
+console.log(job.playbackUrl); // https://cdn.../master.m3u8
+```
+
+## Multi-Output + Storyboard + Watermark
+
+Produce an MP4, HLS ladder, scrubbing storyboard, and screenshots in a single API call:
+
+```ts
+const created = await client.createV1Job({
+  source: { type: "url", url: "https://example.com/input.mp4" },
+  outputs: [
+    {
+      type: "encode",
+      codec: "h264",
+      resolution: "1080p",
+      quality: "optimal",
+      transformations: [
+        { type: "watermark", text: "convertrilo.com", gravity: "southeast", opacity: 0.75 },
+      ],
+    },
+    {
+      type: "hls",
+      codec: "h264",
+      packaging: "cmaf",
+      renditions: [{ height: 1080 }, { height: 720 }, { height: 480 }],
+    },
+    { type: "storyboard", intervalSec: 10, width: 160, columns: 10, formats: ["jpg"] },
+    { type: "screenshots", quantity: 5, width: 640, formats: ["webp"] },
+  ],
+});
+
+const done = await client.waitForJob(created.id);
+for (const out of done.outputs) {
+  console.log(out.type, out.playbackUrl ?? out.downloadUrl);
+}
+```
+
+## Direct File Upload (`uploadFile()`)
+
+Upload a local file path (Node.js), `Buffer`, `Uint8Array`, or `Blob` in one call — the SDK creates the `/v1/jobs` upload slot, PUTs the bytes directly to storage, and triggers encoding immediately:
+
+```ts
+const uploaded = await client.uploadFile("./clip.mp4", {
+  outputs: [{ type: "encode", codec: "h265", resolution: "1080p", quality: "optimal" }],
+});
+
+const finished = await client.waitForJob(uploaded.id);
+console.log(finished.downloadUrl);
+```
+
+## Transparent Cost Estimation & Billing
+
+Per-second billing (`$0.00015/sec` / `$0.009/min` base at 1080p 30fps H.264/H.265) with 4 simple multipliers (resolution, codec, FPS, priority) and zero surcharge for `standard`/`optimal`/`premium` quality tiers:
+
+```ts
+const pricing = await client.getPricing();
+console.log(`Base rate: $${pricing.baseRatePerSecondUsd}/sec ($${pricing.baseRatePerMinuteUsd}/min)`);
+
+const estimate = await client.estimateV1Job({
+  durationSec: 120,
+  outputs: [{ type: "encode", codec: "h264", resolution: "1080p", quality: "optimal" }],
+});
+console.log(
+  `Billed ${estimate.billedSeconds}s -> $${estimate.totalEstimatedUsd} (${estimate.totalEstimatedCredits} credits)`,
+);
+
+const balance = await client.getBillingBalance();
+console.log(`Available: $${balance.availableUsd} (${balance.availableCredits} credits)`);
+```
+
+## Webhook Signature Verification
+
+Verify managed webhook HMAC-SHA256 signatures with timing-safe comparison (accepts `Buffer`, `Uint8Array`, or `string`):
+
+```ts
+import { verifyWebhookSignature } from "@convertrilo/sdk";
+
+const isValid = verifyWebhookSignature(
+  rawBody,
+  request.headers["x-webhook-signature"] as string,
+  process.env.CONVERTRILO_WEBHOOK_SECRET!,
+);
+```
+
+## Typed Errors, Retries & Timeouts
+
+```ts
+import {
+  ConvertriloClient,
+  ConvertriloApiError,
+  RateLimitError,
+  InsufficientCreditsError,
+} from "@convertrilo/sdk";
+
+const client = new ConvertriloClient({
+  apiKey: process.env.CONVERTRILO_API_KEY,
+  timeoutMs: 30_000, // default 30s
+  maxRetries: 3,     // automatic exponential backoff on 429/502/503/504 for GET & idempotent requests
+});
+
+try {
+  await client.createV1Job(payload, { idempotencyKey: "video-123" });
+} catch (err) {
+  if (err instanceof InsufficientCreditsError) {
+    console.error("Top up credits:", err.requiredCredits, err.availableCredits);
+  } else if (err instanceof RateLimitError) {
+    console.error("Retry after seconds:", err.retryAfterSec);
+  } else if (err instanceof ConvertriloApiError) {
+    console.error(err.status, err.code, err.apiMessage, err.issues);
+  }
+}
+```
+
+## Zero-Dependency CLI & MCP Server
 
 ```bash
 export CONVERTRILO_API_KEY="cvr_..."
 
-convertrilo encode https://example.com/input.mp4 \
-  --codec h264 \
-  --resolution 1080p \
-  --audio-policy transcode-aac \
-  --frame-rate-policy cap \
-  --scale-policy no-upscale \
-  --quality better \
-  --wait \
-  --json
+# Encode an MP4 from a URL or local file
+convertrilo encode https://example.com/input.mp4 --codec h264 --resolution 1080p --wait
 
+# Create an adaptive HLS CMAF streaming ladder
+convertrilo hls https://example.com/input.mp4 --renditions 1080,720,480 --wait --playback-url-only
+
+# Preview cost before encoding
+convertrilo estimate --duration 120 --codec av1 --resolution 1080p
+
+# Manage jobs & balance
+convertrilo list --limit 10
+convertrilo status <job-id>
+convertrilo cancel <job-id>
+convertrilo balance
+
+# Start the stdio MCP server for AI agents
 convertrilo-mcp
 ```
 
-Use `convertrilo` for scripts, CI, cron, and local operations. Use `convertrilo-mcp`
-as a stdio MCP server for agent and workflow integrations.
-
-Run `convertrilo login` or `convertrilo init` to save an API key locally, or run
-`convertrilo` with no arguments to start the interactive encode wizard. Waiting
-commands show terminal progress by default and keep `--json` clean for scripts.
-
-Shell completion snippets are available with:
-
-```bash
-convertrilo completion zsh
-```
-
-See [`docs/CLI-AND-MCP.md`](docs/CLI-AND-MCP.md) for commands, MCP client config,
-S3 output examples, VMAF, two-pass, status, cancel, and balance workflows.
-
-If you want the simplest terminal walkthrough, start with
-[`docs/CLI-QUICKSTART.md`](docs/CLI-QUICKSTART.md).
-
-For agent/client setup, use [`docs/MCP-QUICKSTART.md`](docs/MCP-QUICKSTART.md).
-
-MCP registry metadata lives in [`server.json`](server.json).
-
-## Create A Client
-
-```ts
-import { ConvertriloClient } from "@convertrilo/sdk";
-
-const client = new ConvertriloClient({
-  baseUrl: "https://api.convertrilo.com",
-  apiKey: process.env.CONVERTRILO_API_KEY,
-});
-```
-
-Use an API key for server-to-server integrations. Browser apps should call your own backend,
-then your backend calls Convertrilo.
+See [`docs/CLI-QUICKSTART.md`](docs/CLI-QUICKSTART.md), [`docs/MCP-QUICKSTART.md`](docs/MCP-QUICKSTART.md), [`docs/WEBHOOKS.md`](docs/WEBHOOKS.md), and [`examples/`](examples/) for full walkthroughs.
 
 ## Examples
 
-The `examples/` directory contains starter scripts for the main integration paths:
+- [`examples/v1-hls-streaming.ts`](examples/v1-hls-streaming.ts) — Adaptive HLS CMAF ladder via `/v1/jobs` + `waitForJob()`
+- [`examples/v1-multi-output.ts`](examples/v1-multi-output.ts) — Multi-output MP4 + watermark + storyboard + screenshots
+- [`examples/webhook-receiver-hmac.ts`](examples/webhook-receiver-hmac.ts) — HMAC webhook verification with `verifyWebhookSignature()`
+- [`examples/node-url-to-cdn.ts`](examples/node-url-to-cdn.ts) — URL ingest to CDN output
+- [`examples/node-url-to-s3.ts`](examples/node-url-to-s3.ts) — URL ingest to S3 / S3-compatible output
+- [`examples/google-drive-byo-token.ts`](examples/google-drive-byo-token.ts) — Google Drive output using a customer service account
+- [`examples/folder-ingest-s3.ts`](examples/folder-ingest-s3.ts) — Batch folder ingest from an S3 prefix
+- [`examples/idempotency.ts`](examples/idempotency.ts) — Safely retrying job creation with `Idempotency-Key`
 
-- `node-url-to-cdn.ts` - encode a public URL and receive a signed CDN download URL
-- `node-url-to-s3.ts` - encode a public URL and upload the result to S3/S3-compatible storage
-- `google-drive-byo-token.ts` - upload output to Google Drive using a customer-owned service account
-- `folder-ingest-s3.ts` - queue one encode job per video in an S3 prefix
-- `idempotency.ts` - safely retry `createJob` and `createJobsBulk`
-- `webhook-receiver-hmac.ts` - verify managed webhook HMAC signatures from a Node receiver
-
-Local SDK smoke tests use `.env`, but published SDK users should provide credentials through their
-own server environment. Do not put Convertrilo API keys or customer storage tokens in frontend code.
-
-For a complete server-to-server walkthrough covering URL, S3, folder ingest, Google Drive
-service accounts, polling, and webhooks, see
-[`docs/API-INTEGRATION-GUIDE.md`](docs/API-INTEGRATION-GUIDE.md).
-
-## Idempotent Job Creation
-
-Use an idempotency key when retrying create calls from your backend. Reusing the same key with the
-same body returns the original response instead of creating duplicate jobs.
-
-```ts
-const job = await client.createJob({
-  externalId: "upload-123",
-  metadata: { customerId: "cus_123" },
-  codec: "h264",
-  resolution: "1080p",
-  fps: 30,
-}, {
-  idempotencyKey: "job-upload-123",
-});
-
-const batch = await client.createJobsBulk({
-  jobs: [
-    {
-      externalId: "batch-42:clip-1",
-      codec: "h264",
-      resolution: "1080p",
-      fps: 30,
-      sourceS3: { bucket: "source", key: "clip-1.mp4" },
-    },
-  ],
-  settings: { confirm: true },
-}, {
-  idempotencyKey: "bulk-batch-42",
-});
-```
-
-## Job File Cleanup
-
-Delete managed upload and output objects after a job reaches a terminal state:
-
-```ts
-await client.cancelJob(jobId); // required first for created, queued, or running jobs
-
-const result = await client.deleteJobFiles(jobId);
-console.log(result.objectsDeleted, result.jobRetained);
-```
-
-The job record and billing history remain available for auditing. Active jobs return the stable
-`job_active` error until they are canceled.
-
-## Saved Encode Presets
-
-Save reusable encode settings without storing source URLs, storage credentials, or output secrets:
-
-```ts
-const preset = await client.createEncodePreset({
-  name: "Default 1080p web MP4",
-  settings: {
-    codec: "h264",
-    resolution: "1080p",
-    fps: 30,
-    preset: "standard",
-    bitrateTier: "medium",
-    passes: 1,
-    policy: "fastest",
-    container: "mp4",
-    quality: "better",
-    optimize: "none",
-    vmafTarget: 93,
-    audioPolicy: "transcode-aac",
-    frameRatePolicy: "cap",
-    scalePolicy: "no-upscale",
-  },
-});
-
-const { presets } = await client.getEncodePresets();
-```
-
-## Saved Output Destinations
-
-Save reusable delivery targets without storing raw storage secrets in the destination itself. S3 destinations reference an encrypted saved S3 credential:
-
-```ts
-const destination = await client.createOutputDestination({
-  name: "Customer uploads bucket",
-  config: {
-    type: "s3",
-    credentialId: "0f5a7f2b-4ff2-45d4-b76f-1f7b6e98d4d1",
-    keyPrefix: "processed/",
-  },
-});
-
-const { destinations } = await client.getOutputDestinations();
-```
-
-## URL Source To CDN Output
-
-```ts
-const job = await client.onDemandEncode({
-  sourceUrl: "https://example.com/input.mp4",
-  externalId: "customer-video-123",
-  metadata: {
-    customerId: "cus_123",
-    workflow: "daily-compression",
-  },
-  codec: "h264",
-  resolution: "1080p",
-  quality: "better",
-  audioPolicy: "transcode-aac",
-  frameRatePolicy: "cap",
-  scalePolicy: "no-upscale",
-}, {
-  idempotencyKey: "encode-customer-video-123",
-});
-
-let finalStatus;
-while (true) {
-  finalStatus = await client.onDemandStatus(job.jobId);
-
-  if (finalStatus.status === "success") break;
-  if (finalStatus.status === "failed") {
-    throw new Error(finalStatus.failureMessage || "Encoding failed");
-  }
-
-  await new Promise((resolve) => setTimeout(resolve, 5000));
-}
-
-console.log(finalStatus.downloadUrl);
-console.log(finalStatus.requestedExecution);
-console.log(finalStatus.effectiveExecution);
-console.log(finalStatus.sourceProbe?.color);
-console.log(finalStatus.outputProbe);
-```
-
-Terminal users can inspect the same report with:
-
-```bash
-convertrilo status JOB_ID --json
-convertrilo wait JOB_ID --json
-```
-
-## URL Source To S3 Output
-
-```ts
-const job = await client.onDemandEncode({
-  sourceUrl: "https://example.com/input.mp4",
-  codec: "h264",
-  resolution: "1080p",
-  outputS3: {
-    bucket: "customer-output-bucket",
-    key: "encoded/input-1080p.mp4",
-    region: "us-east-1",
-    accessKeyId: process.env.CUSTOMER_S3_ACCESS_KEY_ID,
-    secretAccessKey: process.env.CUSTOMER_S3_SECRET_ACCESS_KEY,
-  },
-});
-
-console.log(job.jobId);
-```
-
-For S3-compatible services, pass `endpoint` and usually `forcePathStyle: true`.
-
-## URL Source To Google Drive Output
-
-For headless API integrations, save a customer-owned Google service account once.
-Use a Google Shared Drive for output and add the returned service-account email as a member
-with permission to create files.
-
-```ts
-const credential = await client.createGoogleDriveCredential({
-  name: "Production Drive",
-  serviceAccount: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON!),
-});
-
-const job = await client.onDemandEncode({
-  sourceUrl: "https://example.com/input.mp4",
-  codec: "h264",
-  resolution: "1080p",
-  outputGoogleDrive: {
-    folderId: "GOOGLE_DRIVE_FOLDER_ID",
-    fileName: "input-1080p.mp4",
-    credentialId: credential.id,
-  },
-});
-
-console.log(job.jobId);
-```
-
-Dashboard Google Picker authorization is separate from SDK automation.
-
-## Folder Ingest
-
-Queue one job per video in an S3 prefix:
-
-```ts
-const batch = await client.onDemandIngestFolder({
-  externalIdPrefix: "batch-2026-06-09",
-  metadata: {
-    customerId: "cus_123",
-    workflow: "folder-compression",
-  },
-  sourceS3: {
-    bucket: "customer-source-bucket",
-    prefix: "incoming/",
-    region: "us-east-1",
-    accessKeyId: process.env.CUSTOMER_S3_ACCESS_KEY_ID,
-    secretAccessKey: process.env.CUSTOMER_S3_SECRET_ACCESS_KEY,
-  },
-  outputDestination: "s3",
-  outputS3: {
-    bucket: "customer-output-bucket",
-    prefix: "encoded/",
-    region: "us-east-1",
-    accessKeyId: process.env.CUSTOMER_S3_ACCESS_KEY_ID,
-    secretAccessKey: process.env.CUSTOMER_S3_SECRET_ACCESS_KEY,
-  },
-  codec: "h264",
-  maxFiles: 25,
-  resolution: "1080p",
-}, {
-  idempotencyKey: "folder-batch-2026-06-09",
-});
-
-for (const job of batch.jobs || []) {
-  console.log(job.jobId, job.externalId, job.fileName);
-}
-```
-
-Use `maxFiles` to cap how many discovered videos are queued from a folder.
-
-Queue one job per video in a Google Drive folder:
-
-```ts
-const batch = await client.onDemandIngestFolder({
-  sourceGoogleDrive: {
-    folderId: "SOURCE_FOLDER_ID",
-    credentialId: credential.id,
-  },
-  outputDestination: "google-drive",
-  outputGoogleDrive: {
-    folderId: "OUTPUT_FOLDER_ID",
-    credentialId: credential.id,
-  },
-  codec: "h264",
-  maxFiles: 25,
-  resolution: "1080p",
-});
-
-for (const job of batch.jobs || []) {
-  console.log(job.jobId, job.fileName);
-}
-```
-
-Convertrilo mints short-lived Google tokens from the encrypted service-account credential when each worker starts.
-
-Poll each returned `jobId` with `client.onDemandStatus(jobId)`.
-
-## Webhook Delivery History
-
-Managed webhooks are HMAC signed. You can test a webhook and inspect recent delivery attempts:
-
-```ts
-await client.testWebhook(webhookId);
-
-const history = await client.getWebhookDeliveries(webhookId);
-for (const delivery of history.deliveries || []) {
-  console.log(delivery.status, delivery.statusCode, delivery.event);
-}
-```
-
-## Regenerate Types
-
-The SDK types are generated from `openapi.yaml`.
+## Development
 
 ```bash
 pnpm run generate
 pnpm run build
+pnpm test
 ```
-
-The generate script uses `--default-non-nullable false` so OpenAPI defaults remain optional
-in TypeScript request bodies.

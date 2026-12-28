@@ -316,6 +316,9 @@ components:
       type: object
       properties:
         ok: { type: boolean }
+        pending:
+          type: boolean
+          description: True if confirmation was saved and queue dispatch will be retried automatically.
     StatusResponse:
       type: object
       properties:
@@ -885,13 +888,16 @@ components:
         resolution:
           {
             type: string,
-            enum: [480p, 720p, 1080p, 1440p, 2160p],
+            enum: [480p, 720p, 1080p, 1440p, 2160p, 4320p],
             default: 1080p,
           }
         fps: { type: integer, minimum: 1, maximum: 120, default: 30 }
         preset: { type: string, enum: [fast, standard, slow], default: fast }
         bitrateTier:
           { type: string, enum: [low, medium, high], default: medium }
+        passes: { type: integer, enum: [1, 2], default: 1 }
+        optimize: { type: string, enum: [none, vmaf], default: none }
+        vmafTarget: { type: integer, minimum: 50, maximum: 99 }
         container: { type: string, enum: [mp4, mkv, webm, mov], default: mp4 }
         jobMode:
           type: string
@@ -1677,7 +1683,8 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        "204": { description: Deleted }
+        "200": { description: Deleted }
+  /webhooks/{id}/test:
     post:
       security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
       summary: Test a webhook
@@ -1688,7 +1695,16 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        "200": { description: Test event sent }
+        "200":
+          description: Test event sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  status: { type: integer }
+                  message: { type: string }
   /webhooks/{id}/deliveries:
     get:
       security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
@@ -1903,6 +1919,10 @@ paths:
       responses:
         "200":
           description: Confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfirmResponse"
   /public/jobs/{id}/status:
     get:
       summary: Get status for a public job (tokenized)
@@ -2195,3 +2215,258 @@ paths:
                 properties:
                   ok: { type: boolean }
                   released: { type: number }
+  /v1/estimate:
+    post:
+      summary: Estimate encoding cost in USD and credits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [durationSec, outputs]
+              properties:
+                durationSec: { type: number, minimum: 1 }
+                priority: { type: string, enum: [normal, high], default: normal }
+                outputs:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Transparent USD & credit cost estimate
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  currency: { type: string, enum: [USD] }
+                  usdPerCredit: { type: number }
+                  durationSec: { type: number }
+                  priority: { type: string, enum: [normal, high] }
+                  totalPerMinuteCredits: { type: number }
+                  totalEstimatedCredits: { type: number }
+                  totalEstimatedUsd: { type: number }
+                  outputs:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+  /v1/jobs:
+    post:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Create a unified single-call encoding, HLS, storyboard, screenshot, or preview clip job
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, outputs]
+              properties:
+                source: { type: object, additionalProperties: true }
+                outputs:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items: { type: object, additionalProperties: true }
+                priority: { type: string, enum: [normal, high], default: normal }
+                webhookUrl: { type: string, format: uri }
+                externalId: { type: string, maxLength: 255 }
+                metadata: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Job created and queued (or awaiting direct upload)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "402":
+          description: Insufficient credits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: List jobs with filtering and cursor pagination
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: codec
+          schema: { type: string }
+        - in: query
+          name: externalId
+          schema: { type: string }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - in: query
+          name: cursor
+          schema: { type: string }
+      responses:
+        "200":
+          description: Paginated jobs list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+                  nextCursor: { type: string, nullable: true }
+  /v1/jobs/{id}:
+    get:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Get full job details, outputs, playback URLs, VMAF metrics, and cost breakdown
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Job detail
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/jobs/{id}/upload-complete:
+    post:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Finalize direct upload and immediately start encoding
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Upload confirmed and queued
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/jobs/{id}/cancel:
+    post:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Cancel a job and atomically release held credits
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Cancellation result
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/jobs/{id}/files:
+    delete:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Delete managed storage files for a terminal job
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Files deleted
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/billing/pricing:
+    get:
+      summary: Get public pricing table, multipliers, and volume packs
+      responses:
+        "200":
+          description: Pricing table
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/billing/balance:
+    get:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Get credit & USD balance plus auto-top-up settings
+      responses:
+        "200":
+          description: Account balance
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/billing/purchases:
+    get:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: List credit pack purchases
+      responses:
+        "200":
+          description: Purchases list
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/billing/checkout:
+    post:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Start Stripe Checkout for volume credit packs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                packId: { type: string, enum: [starter_10, growth_50, scale_250, enterprise_1000] }
+                customAmountUsd: { type: integer, minimum: 10, maximum: 10000 }
+      responses:
+        "200":
+          description: Checkout session URL
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/billing/portal:
+    post:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Create a Stripe Customer Portal session for invoices & cards
+      responses:
+        "200":
+          description: Portal URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri }
+  /v1/billing/auto-topup:
+    patch:
+      security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }]
+      summary: Configure automatic credit top-up and monthly spend caps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                thresholdCents: { type: integer, minimum: 100, maximum: 100000 }
+                amountCents: { type: integer, minimum: 1000, maximum: 500000 }
+                monthlySpendCapCents: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: Updated auto-top-up settings
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }

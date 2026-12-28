@@ -34,8 +34,11 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      - name: Test
+        run: pnpm test
+
       - name: Typecheck examples
-        run: pnpm exec tsc --noEmit --moduleResolution bundler --module esnext --target es2022 --lib es2022,dom --types node examples/*.ts
+        run: pnpm exec tsc --noEmit --moduleResolution NodeNext --module NodeNext --target ES2022 --lib ES2022,DOM --types node examples/*.ts
 
       - name: Pack
         run: pnpm pack --dry-run

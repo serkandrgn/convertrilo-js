@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.serkandrgn/convertrilo",
   "title": "Convertrilo",
-  "description": "Create and manage Convertrilo video encoding jobs from MCP clients and agent workflows.",
-  "version": "0.2.8",
+  "description": "Create and manage Convertrilo video encoding, HLS streaming, and media workflow jobs from MCP clients and AI agents.",
+  "version": "1.0.0",
   "repository": {
     "url": "https://github.com/serkandrgn/convertrilo-js",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@convertrilo/sdk",
-      "version": "0.2.8",
+      "version": "1.0.0",
       "transport": {
         "type": "stdio"
       }

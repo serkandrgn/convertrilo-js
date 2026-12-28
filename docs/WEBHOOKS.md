@@ -53,11 +53,13 @@ Use the raw request body exactly as received. Do not parse and stringify JSON be
 
 Failure events include `error` and `failureCode` when available.
 
-## Verify In Node / Express
+## Verify With `@convertrilo/sdk` (Recommended)
+
+`@convertrilo/sdk` exports a timing-safe `verifyWebhookSignature(payload, signature, secret)` helper that accepts both `Buffer` and `string` raw bodies:
 
 ```ts
-import crypto from "node:crypto";
 import express from "express";
+import { verifyWebhookSignature } from "@convertrilo/sdk";
 
 const app = express();
 const webhookSecret = process.env.CONVERTRILO_WEBHOOK_SECRET!;
@@ -67,16 +69,8 @@ app.post(
   express.raw({ type: "application/json" }),
   (req, res) => {
     const signature = req.header("X-Webhook-Signature") || "";
-    const expected = crypto
-      .createHmac("sha256", webhookSecret)
-      .update(req.body)
-      .digest("hex");
 
-    const valid =
-      signature.length === expected.length &&
-      crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
-
-    if (!valid) {
+    if (!verifyWebhookSignature(req.body, signature, webhookSecret)) {
       return res.status(401).send("Invalid signature");
     }
 
@@ -84,31 +78,22 @@ app.post(
     console.log(payload.event, payload.data.jobId);
 
     return res.sendStatus(204);
-  }
+  },
 );
 ```
 
 ## Verify In Next.js Route Handler
 
 ```ts
-import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { verifyWebhookSignature } from "@convertrilo/sdk";
 
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
   const signature = req.headers.get("x-webhook-signature") || "";
   const secret = process.env.CONVERTRILO_WEBHOOK_SECRET!;
 
-  const expected = crypto
-    .createHmac("sha256", secret)
-    .update(rawBody)
-    .digest("hex");
-
-  const valid =
-    signature.length === expected.length &&
-    crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
-
-  if (!valid) {
+  if (!verifyWebhookSignature(rawBody, signature, secret)) {
     return new NextResponse("Invalid signature", { status: 401 });
   }
 
@@ -119,46 +104,24 @@ export async function POST(req: NextRequest) {
 }
 ```
 
-## Delivery Behavior
+## Delivery & Retry Behavior
 
-- Timeout: 15 seconds
+- Timeout: 15 seconds per attempt
 - Success: any `2xx` response
 - Failure: non-`2xx`, network error, or timeout
-- A webhook is automatically disabled after 10 consecutive failures
-- Re-enable it with `PATCH /webhooks/{id}` and `{ "isActive": true }`
-
-Failed managed deliveries are scheduled for retry when possible.
-
-Retry schedule:
-
-- Attempt 2: about 1 minute after the failed attempt
-- Attempt 3: about 5 minutes after the failed attempt
-- Attempt 4: about 30 minutes after the failed attempt
-
-Run due retries with:
-
-```bash
-pnpm run webhooks:retry
-```
-
-Use `--limit` to cap one run:
-
-```bash
-pnpm run webhooks:retry -- --limit=50
-```
-
-Schedule this command every minute in production. Webhooks are still disabled after
-10 consecutive failures.
+- Failed deliveries are automatically retried with exponential backoff (about 1 minute, 5 minutes, and 30 minutes after the failed attempt)
+- A webhook is automatically disabled after 10 consecutive failures; re-enable it with `PATCH /webhooks/{id}` and `{ "isActive": true }`
 
 ## Delivery History
 
-Recent managed and test delivery attempts are available with:
+Recent managed and test delivery attempts are available via:
 
-```txt
-GET /webhooks/{id}/deliveries
+```ts
+await client.testWebhook(webhookId);
+const history = await client.getWebhookDeliveries(webhookId);
 ```
 
-The response includes the 50 most recent attempts for that webhook:
+Or directly via `GET /webhooks/{id}/deliveries`, which returns the 50 most recent attempts for that webhook:
 
 ```json
 {
@@ -184,10 +147,6 @@ The response includes the 50 most recent attempts for that webhook:
 
 `responseBody` and `error` are capped at 2048 characters.
 
-## One-Off On-Demand Webhook URL
+## Per-Job Webhook URL
 
-`POST /ondemand/encode` also accepts a `webhook` URL. That URL receives one terminal callback for
-`job.completed`, `job.failed`, or `job.canceled`.
-
-This one-off URL is best-effort and unsigned because it has no stored secret. For production
-workflow integrations, prefer managed webhooks.
+`POST /v1/jobs` accepts an optional `webhookUrl` field for one-off terminal callbacks (`job.completed`, `job.failed`, `job.canceled`). For production workflows requiring HMAC signature verification and automatic retries, prefer managed webhooks.

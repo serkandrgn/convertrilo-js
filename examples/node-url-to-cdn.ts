@@ -4,7 +4,7 @@ const apiKey = process.env.CONVERTRILO_API_KEY;
 if (!apiKey) throw new Error("Set CONVERTRILO_API_KEY");
 
 const client = new ConvertriloClient({
-  baseUrl: process.env.CONVERTRILO_API_URL || "https://api.convertrilo.com",
+  baseUrl: process.env.CONVERTRILO_BASE_URL || "https://api.convertrilo.com",
   apiKey,
 });
 
