@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -16,6 +17,25 @@ import {
 } from "./index.js";
 import { formatProgressValue } from "./cli.js";
 import { handleJsonRpcRequest, tools as mcpTools } from "./mcp.js";
+
+it("starts both npm binaries through symlinks", { skip: process.platform === "win32" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "convertrilo-bin-"));
+  try {
+    const cli = join(dir, "convertrilo");
+    const mcp = join(dir, "convertrilo-mcp");
+    await symlink(new URL("./cli.js", import.meta.url), cli);
+    await symlink(new URL("./mcp.js", import.meta.url), mcp);
+    const version = execFileSync(process.execPath, [cli, "--version"], { encoding: "utf8" }).trim();
+    assert.match(version, /^\d+\.\d+\.\d+/);
+    const reply = execFileSync(process.execPath, [mcp], {
+      encoding: "utf8",
+      input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n",
+    });
+    assert.equal(JSON.parse(reply).result.serverInfo.version, version);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 function jsonResponse(
   body: unknown,
